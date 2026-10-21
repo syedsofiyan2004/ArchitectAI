@@ -13,7 +13,7 @@ import {
   validateArchitectureGraphProjection,
   computeContractFingerprint,
   computeProjectionGroundingStatus,
-  extractMeaningfulTokens,
+  isDirectionalCommunicationEstablished,
 } from '@architectai/domain';
 import type { ProviderAdapter } from '@architectai/providers';
 import { getCuratedDemoProjection } from './curated-templates.js';
@@ -412,26 +412,16 @@ export class ArchitectureGraphProjector {
         const pairKey = `${nodeA.id}->${nodeB.id}`;
         const reverseKey = `${nodeB.id}->${nodeA.id}`;
 
-        const tokensA = extractMeaningfulTokens(`${nodeA.label} ${nodeA.category}`);
-        const tokensB = extractMeaningfulTokens(`${nodeB.label} ${nodeB.category}`);
-
         for (const d of decisions) {
-          const dFullText = `${d.problemContext} ${d.selectedOptionName || ''} ${d.rationale} ${(d.consideredOptions || []).map((o) => `${o.name} ${o.description}`).join(' ')}`.toLowerCase();
-          const matchA = Array.from(tokensA).some((t) => dFullText.includes(t));
-          const matchB = Array.from(tokensB).some((t) => dFullText.includes(t));
+          const relAB = isDirectionalCommunicationEstablished(nodeA, nodeB, d, contract);
+          const relBA = isDirectionalCommunicationEstablished(nodeB, nodeA, d, contract);
 
-          if (matchA && matchB && !connectedPairs.has(pairKey) && !connectedPairs.has(reverseKey)) {
-            let source = nodeA;
-            let target = nodeB;
-            if (
-              (nodeA.category === 'datastore' || nodeA.category === 'cache' || nodeA.category === 'worker') &&
-              (nodeB.category === 'gateway' || nodeB.category === 'service' || nodeB.category === 'queue')
-            ) {
-              source = nodeB;
-              target = nodeA;
-            }
+          if ((relAB.established || relBA.established) && !connectedPairs.has(pairKey) && !connectedPairs.has(reverseKey)) {
+            const source = relAB.established ? nodeA : nodeB;
+            const target = relAB.established ? nodeB : nodeA;
+            const relInfo = relAB.established ? relAB : relBA;
 
-            const edgeProto = getGroundedProtocol(dFullText);
+            const edgeProto = getGroundedProtocol(`${d.problemContext} ${d.rationale} ${relInfo.reason || ''}`);
             edges.push({
               id: `edge-${source.id}-${target.id}`,
               source: source.id,
@@ -445,12 +435,12 @@ export class ArchitectureGraphProjector {
               sourceDecisionIds: [d.id],
               sourceConcernIds: [],
               sourceInvariantIds: [],
-              sourceSpecIds: [],
-              purpose: d.rationale,
+              sourceSpecIds: relInfo.evidenceId?.startsWith('spec-') ? [relInfo.evidenceId] : [],
+              purpose: relInfo.reason || d.rationale,
               whySelected: `Architectural connection established by decision "${d.problemContext}".`,
               assumptions: [...(d.assumptions || [])],
               unresolvedQuestions: [...(d.reconsiderationTriggers || [])],
-              evidenceReferences: (d.evidence || []).map((e) => e.id),
+              evidenceReferences: relInfo.evidenceId ? [relInfo.evidenceId] : (d.evidence || []).map((e) => e.id),
             });
             connectedPairs.add(`${source.id}->${target.id}`);
             break;
@@ -460,33 +450,42 @@ export class ArchitectureGraphProjector {
     }
 
     // Connect any remaining unlinked backend nodes to entryNode as Proposed
-    for (const nodeX of nonClientNodes) {
-      if (nodeX.id === entryNode?.id) continue;
-      const isConnected = edges.some((e) => e.source === nodeX.id || e.target === nodeX.id);
-      if (!isConnected && entryNode) {
-        const isStateOrCache = nodeX.category === 'datastore' || nodeX.category === 'cache';
-        const isQueueOrWorker = nodeX.category === 'queue' || nodeX.category === 'worker';
+    // ONLY if entryNode is an ingress/gateway/compute service, NOT between two state/cache stores!
+    const isEntryComputeOrGateway =
+      entryNode &&
+      (entryNode.category === 'gateway' ||
+        entryNode.category === 'service' ||
+        entryNode.category === 'compute');
 
-        edges.push({
-          id: `edge-${entryNode.id}-${nodeX.id}`,
-          source: entryNode.id,
-          target: nodeX.id,
-          label: isStateOrCache ? 'State Access' : isQueueOrWorker ? 'Task Flow' : 'Service Dependency',
-          protocol: '', // Do NOT invent wire protocol unless grounded in contract text
-          direction: nodeX.category === 'cache' ? 'bidirectional' : 'unidirectional',
-          isSelfLoop: false,
-          origin: 'inferred_topology',
-          confidence: 'inferred_proposed',
-          sourceDecisionIds: [],
-          sourceConcernIds: [],
-          sourceInvariantIds: [],
-          sourceSpecIds: [],
-          purpose: `Inferred operational dependency between ${entryNode.label} and ${nodeX.label}.`,
-          whySelected: 'Proposed candidate connection awaiting explicit interface definition.',
-          assumptions: [`Traffic between ${entryNode.label} and ${nodeX.label} is confined to private infrastructure.`],
-          unresolvedQuestions: [`What protocol, timeout bounds, and retry policies govern communication with ${nodeX.label}?`],
-          evidenceReferences: [],
-        });
+    if (isEntryComputeOrGateway) {
+      for (const nodeX of nonClientNodes) {
+        if (nodeX.id === entryNode.id) continue;
+        const isConnected = edges.some((e) => e.source === nodeX.id || e.target === nodeX.id);
+        if (!isConnected) {
+          const isStateOrCache = nodeX.category === 'datastore' || nodeX.category === 'cache';
+          const isQueueOrWorker = nodeX.category === 'queue' || nodeX.category === 'worker';
+
+          edges.push({
+            id: `edge-${entryNode.id}-${nodeX.id}`,
+            source: entryNode.id,
+            target: nodeX.id,
+            label: isStateOrCache ? 'State Access' : isQueueOrWorker ? 'Task Flow' : 'Service Dependency',
+            protocol: '', // Do NOT invent wire protocol unless grounded in contract text
+            direction: nodeX.category === 'cache' ? 'bidirectional' : 'unidirectional',
+            isSelfLoop: false,
+            origin: 'inferred_topology',
+            confidence: 'inferred_proposed',
+            sourceDecisionIds: [],
+            sourceConcernIds: [],
+            sourceInvariantIds: [],
+            sourceSpecIds: [],
+            purpose: `Inferred operational dependency between ${entryNode.label} and ${nodeX.label}.`,
+            whySelected: 'Proposed candidate connection awaiting explicit interface definition.',
+            assumptions: [`Traffic between ${entryNode.label} and ${nodeX.label} is confined to private infrastructure.`],
+            unresolvedQuestions: [`What protocol, timeout bounds, and retry policies govern communication with ${nodeX.label}?`],
+            evidenceReferences: [],
+          });
+        }
       }
     }
 

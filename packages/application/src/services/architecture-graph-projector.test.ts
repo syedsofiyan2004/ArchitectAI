@@ -607,4 +607,220 @@ describe('ArchitectureGraphProjector & Grounding Closure Suite', () => {
       validation.errors.some((e) => e.includes('does not carry the assumption or question needed'))
     ).toBe(true);
   });
+
+  // 17. Regression: Decision discussing Redis and PostgreSQL as alternatives must NOT present a supported connection
+  it('17. decision discussing Redis and PostgreSQL as alternatives does not present a supported Redis-to-PostgreSQL connection', () => {
+    const alternativesContract: EngineeringContract = {
+      id: 'contract-alternatives-regression',
+      version: '1.0.0',
+      requirement: {
+        id: 'req-alt',
+        rawIntent: 'Choose between Redis and PostgreSQL for session storage.',
+        explicitConstraints: [],
+        declaredTechStack: ['Node.js', 'Redis', 'PostgreSQL'],
+        context: { title: 'Storage Alternative Selection' },
+      },
+      discoveredConcerns: [],
+      decisions: [
+        {
+          id: 'dec-store-selection',
+          problemContext: 'Storage Technology: Redis vs PostgreSQL Alternatives',
+          consideredOptions: [
+            {
+              id: 'opt-redis',
+              name: 'Redis In-Memory Key-Value Store',
+              description: 'Fast volatile session store',
+              tradeoffs: 'In-memory data lost on reboot without AOF',
+            },
+            {
+              id: 'opt-pg',
+              name: 'PostgreSQL Relational DB',
+              description: 'ACID transactional persistence',
+              tradeoffs: 'Relational query overhead on frequent session reads',
+            },
+          ],
+          selectedOptionId: 'opt-redis',
+          selectedOptionName: 'Redis In-Memory Key-Value Store',
+          rationale:
+            'We evaluated Redis In-Memory Key-Value Store versus PostgreSQL Relational DB as alternatives for session caching, selecting Redis instead of PostgreSQL to maximize throughput.',
+          evidence: [],
+          assumptions: ['Redis memory is properly bounded.'],
+          risksAndTradeoffs: ['PostgreSQL provides stronger ACID guarantees but is slower for volatile sessions.'],
+          verificationRequirements: [],
+          reconsiderationTriggers: [],
+        },
+      ],
+      invariants: [],
+      verificationSpecs: [],
+      assumptions: [],
+      unresolvedQuestions: [],
+      metadata: { status: 'accepted', createdAt: new Date().toISOString(), tags: [] },
+    };
+
+    const projection = projector.projectSync(alternativesContract, { revision: 1 });
+    expect(projection.status).toBe('valid');
+
+    // 17A. Assert graph does NOT present any supported connection between Redis and PostgreSQL
+    const supportedConnection = projection.edges.find(
+      (e) =>
+        ((e.source.includes('redis') && e.target.includes('pg')) ||
+          (e.source.includes('pg') && e.target.includes('redis'))) &&
+        (e.origin === 'contract_decision' || e.confidence === 'architectural_decision')
+    );
+    expect(supportedConnection).toBeUndefined();
+
+    // In fact, since they are alternative technologies with no communication path, no edge connects them
+    const anyConnection = projection.edges.find(
+      (e) =>
+        (e.source.includes('redis') && e.target.includes('pg')) ||
+        (e.source.includes('pg') && e.target.includes('redis'))
+    );
+    expect(anyConnection).toBeUndefined();
+
+    // 17B. Adversarial check: If a projection falsely asserts contract_decision between them, validator rejects it
+    const adversarialProj = structuredClone(projection);
+    const storeNode = adversarialProj.nodes.find((n) => n.id.includes('store-selection'))!;
+    adversarialProj.nodes.push({
+      id: 'node-postgres-alt',
+      label: 'PostgreSQL Relational DB',
+      sublabel: 'Alternative Store',
+      category: 'datastore',
+      tier: 'state',
+      origin: 'contract_decision',
+      confidence: 'architectural_decision',
+      sourceDecisionIds: ['dec-store-selection'],
+      sourceConcernIds: [],
+      sourceInvariantIds: [],
+      sourceSpecIds: [],
+      purpose: 'Alternative transactional store.',
+      whySelected: 'Evaluated option.',
+      tradeOffs: [],
+      assumptions: [],
+      unresolvedQuestions: [],
+      evidenceReferences: [],
+      targetFiles: [],
+      x: 600,
+      y: 200,
+    });
+    adversarialProj.edges.push({
+      id: 'edge-fabricated-redis-to-pg',
+      source: storeNode.id,
+      target: 'node-postgres-alt',
+      label: 'Redis to PostgreSQL Wire',
+      protocol: 'TCP',
+      direction: 'unidirectional',
+      isSelfLoop: false,
+      origin: 'contract_decision',
+      confidence: 'architectural_decision',
+      sourceDecisionIds: ['dec-store-selection'],
+      sourceConcernIds: [],
+      sourceInvariantIds: [],
+      sourceSpecIds: [],
+      purpose: 'Falsely claimed connection between alternatives.',
+      whySelected: 'Fabricated edge.',
+      assumptions: [],
+      unresolvedQuestions: [],
+      evidenceReferences: [],
+    });
+
+    const validation = validateArchitectureGraphProjection(adversarialProj, alternativesContract);
+    expect(validation.valid).toBe(false);
+    expect(
+      validation.errors.some(
+        (err) =>
+          err.includes('does not explicitly establish a directional communication relationship') ||
+          err.includes('alternative')
+      )
+    ).toBe(true);
+  });
+
+  // 18. Valid explicitly supported relationship representable in canonical structured evidence
+  it('18. recognizes valid explicitly supported relationship when representable in canonical structured evidence', () => {
+    const supportedContract: EngineeringContract = {
+      id: 'contract-supported-rel-suite',
+      version: '1.0.0',
+      requirement: {
+        id: 'req-supp',
+        rawIntent: 'REST API service reading authoritative user records from PostgreSQL database.',
+        explicitConstraints: [],
+        declaredTechStack: ['Node.js', 'PostgreSQL'],
+        context: { title: 'API with Database' },
+      },
+      discoveredConcerns: [],
+      decisions: [
+        {
+          id: 'dec-api-svc',
+          problemContext: 'Stateless API Service Tier',
+          consideredOptions: [{ id: 'opt-api', name: 'Stateless Express API Service', description: 'REST endpoints' }],
+          selectedOptionId: 'opt-api',
+          selectedOptionName: 'Stateless Express API Service',
+          rationale: 'Serves HTTP requests for client applications.',
+          evidence: [],
+          assumptions: [],
+          risksAndTradeoffs: [],
+          verificationRequirements: [],
+          reconsiderationTriggers: [],
+        },
+        {
+          id: 'dec-pg-db',
+          problemContext: 'Relational Database Tier',
+          consideredOptions: [{ id: 'opt-pg', name: 'PostgreSQL Relational DB', description: 'ACID storage' }],
+          selectedOptionId: 'opt-pg',
+          selectedOptionName: 'PostgreSQL Relational DB',
+          rationale: 'Authoritative data store for user profiles.',
+          // Trustworthy structured evidence explicitly establishing directional communication
+          evidence: [
+            {
+              id: 'ev-api-pg-spec',
+              sourceType: 'specification',
+              title: 'Database Access Interface Specification',
+              excerptOrClaim:
+                'Stateless Express API Service connects to and queries PostgreSQL Relational DB via pg connection pool on TCP port 5432.',
+            },
+          ],
+          assumptions: ['Database connection pool is sized to 20 connections.'],
+          risksAndTradeoffs: [],
+          verificationRequirements: [
+            'Assert Stateless Express API Service connects to and queries PostgreSQL Relational DB directly.',
+          ],
+          reconsiderationTriggers: [],
+        },
+      ],
+      invariants: [],
+      verificationSpecs: [
+        {
+          id: 'spec-db-query',
+          target: 'dec-pg-db',
+          description: 'Verify query path between service and datastore',
+          setup: 'Stateless Express API Service initialized with PostgreSQL pool',
+          action: 'Stateless Express API Service sends SELECT query to PostgreSQL Relational DB',
+          expectedProperty: 'Query resolves with 200 OK and data rows',
+          evidenceToCollect: ['db_query_log'],
+          isAutomatable: true,
+        },
+      ],
+      assumptions: [],
+      unresolvedQuestions: [],
+      metadata: { status: 'accepted', createdAt: new Date().toISOString(), tags: [] },
+    };
+
+    const projection = projector.projectSync(supportedContract, { revision: 1 });
+    expect(projection.status).toBe('valid');
+
+    // Assert that the edge between Stateless Express API Service and PostgreSQL Relational DB is recognized as contract_decision
+    const supportedEdge = projection.edges.find(
+      (e) =>
+        e.source.includes('api-svc') &&
+        e.target.includes('pg-db') &&
+        e.origin === 'contract_decision' &&
+        e.confidence === 'architectural_decision'
+    );
+    expect(supportedEdge).toBeDefined();
+    expect(supportedEdge!.evidenceReferences).toContain('ev-api-pg-spec');
+    expect(supportedEdge!.sourceDecisionIds).toContain('dec-pg-db');
+
+    const validation = validateArchitectureGraphProjection(projection, supportedContract);
+    expect(validation.valid).toBe(true);
+    expect(validation.errors).toHaveLength(0);
+  });
 });

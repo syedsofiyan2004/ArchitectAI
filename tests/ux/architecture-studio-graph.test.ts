@@ -11,6 +11,10 @@ import {
   ArchitectureGraphProjector,
 } from '../../packages/application/src/services/architecture-graph-projector.js';
 import {
+  ProductDatabase,
+  ArchitectureRunStore,
+} from '../../packages/application/src/index.js';
+import {
   validateArchitectureGraphProjection,
   ArchitectureGraphProjectionSchema,
   type ArchitectureGraphProjection,
@@ -828,15 +832,13 @@ describe('Architecture Studio Graph Integration Suite', () => {
     mutatedContract.decisions[0]!.selectedOptionName = 'Mutated Event Stream Service';
     mutatedContract.decisions[0]!.rationale = 'Radically mutated decision rationale: switched to event streaming.';
 
-    // Update run in database via direct patch
-    const patchRes = await fetch(`${baseUrl}/api/runs/${runId}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        contract: mutatedContract,
-      }),
+    // Update run in database via controlled internal test fixture (not unrestricted public PATCH route)
+    const testDb = new ProductDatabase({ dbPath });
+    const testRunStore = new ArchitectureRunStore(testDb.getRawDb());
+    const updatedRun = testRunStore.update(runId, {
+      contract: mutatedContract,
     });
-    expect(patchRes.ok).toBe(true);
+    expect(updatedRun).not.toBeNull();
 
     // Query architecture-graph again: fingerprint MUST change!
     const g2Res = await fetch(`${baseUrl}/api/runs/${runId}/architecture-graph`);
@@ -870,5 +872,76 @@ describe('Architecture Studio Graph Integration Suite', () => {
     expect(nodeTexts.join(' ')).toContain('Mutated Event Stream Service');
 
     await page.close();
+  });
+
+  // 13. Prove malformed direct PATCH requests cannot overwrite contract or revision history
+  it('13. proves malformed direct PATCH requests cannot overwrite contract or revision history', async () => {
+    const projRes = await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Protection Test Project', description: 'Mutation integrity verification' }),
+    });
+    const { project } = await projRes.json();
+
+    const legitimateContract = {
+      id: 'contract-legit-protection',
+      version: '1.0.0',
+      requirement: {
+        id: 'req-legit',
+        rawIntent: 'Legitimate service requirement.',
+        explicitConstraints: [],
+        declaredTechStack: ['Node.js'],
+        context: { title: 'Legitimate Run' },
+      },
+      discoveredConcerns: [],
+      decisions: [],
+      invariants: [],
+      verificationSpecs: [],
+      assumptions: [],
+      unresolvedQuestions: [],
+      metadata: { status: 'accepted', createdAt: new Date().toISOString(), tags: [] },
+    };
+
+    const runRes = await fetch(`${baseUrl}/api/projects/${project.id}/runs`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        rawIntent: legitimateContract.requirement.rawIntent,
+        contract: legitimateContract,
+      }),
+    });
+    const { runId } = await runRes.json();
+
+    // Malicious direct PATCH attempt trying to overwrite contract
+    const patchRes1 = await fetch(`${baseUrl}/api/runs/${runId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        contract: { ...legitimateContract, id: 'contract-malicious-overwrite' },
+      }),
+    });
+    expect(patchRes1.status).toBe(400);
+    const body1 = await patchRes1.json();
+    expect(body1.success).toBe(false);
+    expect(body1.error).toContain('Direct mutation of EngineeringContract or contractRevision is not permitted');
+
+    // Malicious direct PATCH attempt trying to overwrite contractRevision
+    const patchRes2 = await fetch(`${baseUrl}/api/runs/${runId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        contractRevision: 999,
+      }),
+    });
+    expect(patchRes2.status).toBe(400);
+    const body2 = await patchRes2.json();
+    expect(body2.success).toBe(false);
+    expect(body2.error).toContain('Direct mutation of EngineeringContract or contractRevision is not permitted');
+
+    // Verify stored run and revision history in SQLite are pristine
+    const getRes = await fetch(`${baseUrl}/api/runs/${runId}`);
+    const { run } = await getRes.json();
+    expect(run.contract.id).toBe('contract-legit-protection');
+    expect(run.contractRevision).toBe(1);
   });
 });

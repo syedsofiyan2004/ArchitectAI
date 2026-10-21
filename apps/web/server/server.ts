@@ -703,11 +703,18 @@ export async function createServer(options: ServerOptions = {}) {
   app.patch('/api/runs/:runId', (req: Request, res: Response) => {
     try {
       const runId = req.params.runId;
-      const { state, title, contract } = req.body;
+
+      // Reject direct mutation of contract or contractRevision
+      if (req.body.contract !== undefined || req.body.contractRevision !== undefined) {
+        return res.status(400).json({
+          success: false,
+          error: 'Direct mutation of EngineeringContract or contractRevision is not permitted. Use authorized refresh/revision workflows.',
+        });
+      }
+
+      const { state, title } = req.body;
       const updates: Partial<ArchitectureRun> = {};
       if (title) updates.title = title;
-      if (contract) updates.contract = contract;
-      if (req.body.contractRevision !== undefined) updates.contractRevision = req.body.contractRevision;
       if (state) {
         const updated = runStore.updateState(runId, state);
         if (Object.keys(updates).length > 0) {
