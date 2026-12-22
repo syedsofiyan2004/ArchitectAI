@@ -25,6 +25,8 @@ pnpm run cli:skeleton
 
 This exercises the contract and knowledge kernel using local fixtures. It prints the resulting engineering contract and requires no paid model endpoint or API key.
 
+Walk through the output with the [deterministic architecture-analysis example](docs/DETERMINISTIC_EXAMPLE.md).
+
 ### Run the web cockpit
 
 ```bash
